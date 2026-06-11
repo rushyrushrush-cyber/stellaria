@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070a17">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Stellaria — Your Daily Sky</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<canvas id="starfield" aria-hidden="true"></canvas>
+
+<header class="app-header">
+  <div class="header-row">
+    <div>
+      <div class="date-line" id="headerDate"></div>
+      <h1 class="app-title" id="headerTitle">Stellaria</h1>
+    </div>
+    <button class="info-btn" id="aboutBtn" aria-label="About & sources">ⓘ</button>
+  </div>
+  <div class="bigthree" id="bigThree"></div>
+</header>
+
+<main id="view" aria-live="polite"></main>
+
+<nav class="tabbar" id="tabbar">
+  <button data-tab="today" class="tab active"><span class="tab-icon">✦</span><span>Today</span></button>
+  <button data-tab="sky" class="tab"><span class="tab-icon">☽&#xFE0E;</span><span>Sky</span></button>
+  <button data-tab="chart" class="tab"><span class="tab-icon">☉&#xFE0E;</span><span>Chart</span></button>
+  <button data-tab="rituals" class="tab"><span class="tab-icon">✴&#xFE0E;</span><span>Rituals</span></button>
+</nav>
+
+<div class="modal-backdrop" id="aboutModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="About Stellaria">
+    <h2>About Stellaria</h2>
+    <p>Every planetary position in this app is <strong>computed live</strong> for your device's date and location frame using <em>astronomy-engine</em> (MIT), whose models derive from VSOP87 and NOVAS — the same lineage of ephemerides published by NASA JPL and the U.S. Naval Observatory. Nothing here is a canned daily blurb: the moon phase, retrogrades, ingresses and aspects are real astronomy.</p>
+    <p>Interpretations follow the classical Western tropical tradition — Ptolemaic aspects (conjunction, sextile, square, trine, opposition), planetary dignities, and whole-sign houses, one of the oldest house systems in continuous use — voiced through modern psychological astrology.</p>
+    <p>Natal data: <strong>3 Dec 1990, 9:00 AM · Melbourne, Australia</strong> (validated to the arc-minute against your reference chart).</p>
+    <p class="muted">Astrology is offered here for reflection, insight and delight — not as a substitute for medical, financial or legal advice.</p>
+    <button class="btn" id="aboutClose">Close</button>
+  </div>
+</div>
+
+<script src="astronomy.browser.min.js"></script>
+<script src="app.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));
+}
+</script>
+</body>
+</html>
