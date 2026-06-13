@@ -250,6 +250,7 @@ h2.card-title {
   padding: 22px;
   backdrop-filter: blur(6px);
 }
+.modal-backdrop[hidden] { display: none; }
 .modal {
   max-width: 430px; max-height: 80vh; overflow-y: auto;
   background: var(--bg1); border: 1px solid var(--card-border);
