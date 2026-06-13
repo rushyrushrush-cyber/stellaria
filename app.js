@@ -9,10 +9,89 @@
 const A = Astronomy;
 const VS = '\u{FE0E}'; // force text (non-emoji) presentation of glyphs
 
-/* ---------------- birth data ---------------- */
-const BIRTH_UTC = new Date(Date.UTC(1990, 11, 2, 22, 0, 0)); // 3 Dec 1990 09:00 AEDT
-const BIRTH_LABEL = '3 Dec 1990 · 9:00 AM · Melbourne, Australia';
-const GEO = { lat: -37.8136, lon: 144.9631 };
+/* ============================================================
+   Profiles — each person's birth data drives their own chart.
+   Stored locally (never published); the active profile feeds the
+   whole app, so switching profiles re-skins every tab.
+   ============================================================ */
+
+/* --- timezone math: convert a local wall-clock birth time to UTC,
+   correctly accounting for historical daylight-saving via the
+   browser's built-in IANA timezone database (Intl). --- */
+function tzOffsetMinutes(ms, tz) {
+  // Minutes east of UTC that `tz` observed at the instant `ms`.
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const p = {};
+  for (const part of dtf.formatToParts(new Date(ms))) p[part.type] = part.value;
+  const hour = p.hour === '24' ? 0 : Number(p.hour); // some engines emit '24' at midnight
+  const asUTC = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), hour, Number(p.minute), Number(p.second));
+  return Math.round((asUTC - ms) / 60000);
+}
+function zonedToUTC(y, mo, d, h, mi, tz) {
+  // The UTC instant whose local time in `tz` is the given wall clock.
+  const naive = Date.UTC(y, mo, d, h, mi);
+  let guess = naive - tzOffsetMinutes(naive, tz) * 60000;
+  guess = naive - tzOffsetMinutes(guess, tz) * 60000; // 2nd pass settles DST edges
+  return new Date(guess);
+}
+
+/* The original embedded chart — seeds the first profile so the app
+   opens exactly as before for the owner. `mo` is 0-based (Date style). */
+const DEFAULT_PROFILE = {
+  id: 'default',
+  name: 'Jack',
+  birth: { y: 1990, mo: 11, d: 3, h: 9, mi: 0, timeKnown: true },
+  place: { label: 'Melbourne, Australia', lat: -37.8136, lon: 144.9631, tz: 'Australia/Melbourne' },
+};
+
+/* --- profile storage (localStorage) --- */
+const STORE_KEY = 'stellaria.profiles';
+let _store = null; // { profiles: [...], activeId }
+function loadStore() {
+  if (_store) return _store;
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) _store = JSON.parse(raw);
+  } catch (e) { /* ignore corrupt/blocked storage */ }
+  if (!_store || !Array.isArray(_store.profiles) || !_store.profiles.length) {
+    _store = { profiles: [DEFAULT_PROFILE], activeId: DEFAULT_PROFILE.id };
+    saveStore();
+  }
+  return _store;
+}
+function saveStore() { try { localStorage.setItem(STORE_KEY, JSON.stringify(_store)); } catch (e) {} }
+function getProfiles() { return loadStore().profiles; }
+function getActiveProfile() {
+  const s = loadStore();
+  return s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
+}
+function addProfile(p) { const s = loadStore(); s.profiles.push(p); s.activeId = p.id; saveStore(); }
+function deleteProfile(id) {
+  const s = loadStore();
+  if (s.profiles.length <= 1) return false; // keep at least one
+  s.profiles = s.profiles.filter((p) => p.id !== id);
+  if (s.activeId === id) s.activeId = s.profiles[0].id;
+  saveStore();
+  return true;
+}
+const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+/* --- city search via Open-Meteo geocoding (free, no key, CORS-ok).
+   Network is only used while adding a profile; daily use is offline. --- */
+async function geocodeCity(query) {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=8&language=en&format=json`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('geocode failed');
+  const data = await res.json();
+  return (data.results || []).map((r) => ({
+    label: [r.name, r.admin1, r.country].filter(Boolean).join(', '),
+    lat: r.latitude, lon: r.longitude, tz: r.timezone,
+  }));
+}
 
 /* ---------------- reference tables ---------------- */
 const SIGNS = [
@@ -101,19 +180,63 @@ function dayRng(dateStr, salt) {
 }
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length)];
 
-/* ---------------- natal chart (computed once) ---------------- */
-const natal = (() => {
-  const pos = positions(BIRTH_UTC);
+/* ---------------- natal chart (per active profile) ---------------- */
+function profileBirthUTC(p) {
+  const b = p.birth;
+  // Unknown birth time -> noon, which keeps planet signs reliable while
+  // the Ascendant/houses are flagged approximate in the UI.
+  return zonedToUTC(b.y, b.mo, b.d, b.timeKnown ? b.h : 12, b.timeKnown ? b.mi : 0, p.place.tz);
+}
+function computeNatal(p) {
+  const birthUTC = profileBirthUTC(p);
+  const pos = positions(birthUTC);
   const retro = {};
-  for (const p of PLANETS.slice(2)) retro[p] = motion(p, BIRTH_UTC) < 0;
-  const { asc, mc } = anglesFor(BIRTH_UTC, GEO.lat, GEO.lon);
-  return { pos, retro, asc, mc, ascSign: signIdx(asc) };
-})();
+  for (const pl of PLANETS.slice(2)) retro[pl] = motion(pl, birthUTC) < 0;
+  const { asc, mc } = anglesFor(birthUTC, p.place.lat, p.place.lon);
+  return { pos, retro, asc, mc, ascSign: signIdx(asc), birthUTC };
+}
+
+let activeProfile = getActiveProfile();
+let natal = computeNatal(activeProfile);
 const wholeSignHouse = (lon) => ((signIdx(lon) - natal.ascSign + 12) % 12) + 1;
+
+/* A readable birth-data label for the active profile (replaces the old
+   BIRTH_LABEL constant). */
+function fmtClock(h, mi) {
+  const ap = h < 12 ? 'AM' : 'PM';
+  return `${((h + 11) % 12) + 1}:${String(mi).padStart(2, '0')} ${ap}`;
+}
+function fmtBirthLabel(p) {
+  const b = p.birth;
+  const dstr = new Date(b.y, b.mo, b.d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const tstr = b.timeKnown ? ` · ${fmtClock(b.h, b.mi)}` : ' · time unknown';
+  return `${dstr}${tstr} · ${p.place.label}`;
+}
 
 /* ============================================================
    Interpretation content — classical tropical tradition
    ============================================================ */
+
+/* Generic per-sign voice, used to build the big-three read for ANY
+   profile (Sun = core, Moon = inner needs, rise = how they arrive,
+   path = Midheaven/career flavour). */
+const SIGN_TRAIT = {
+  Aries:       { sun: 'a pioneering, restless core — built to start things and lead from the front', moon: 'feelings come fast and hot; you need action and directness to feel safe', rise: 'bold, direct and a little impatient — people feel you arrive', path: 'work where initiative, courage and going first are the whole point' },
+  Taurus:      { sun: 'a steady, sensual core that values security, comfort and what lasts', moon: 'you settle through routine, touch and good food; sudden change unsettles you', rise: 'calm, grounded and unhurried — you put a room at ease', path: 'a path built on patience and craft, where steady hands win in the end' },
+  Gemini:      { sun: 'a curious, quicksilver core — built to talk, learn and connect the dots', moon: 'you process feelings out loud; variety is self-care and boredom the enemy', rise: 'bright, chatty and quick — you arrive mid-sentence and curious', path: 'a path of words, ideas and many hats, where versatility is the craft' },
+  Cancer:      { sun: 'a tender, protective core that leads with feeling and memory', moon: 'you need belonging and a safe nest; you read the room before it speaks', rise: 'soft, watchful and caring — you meet people with your guard half-up', path: 'work that nurtures or protects, where care itself is the professional edge' },
+  Leo:         { sun: 'a warm, generous core that shines brightest when it creates and is seen', moon: 'you need warmth, recognition and play; pride guards a soft heart', rise: 'radiant and dramatic — you walk in like the lights just came up', path: 'a path on a stage of some kind, where heart and presence lead' },
+  Virgo:       { sun: 'a precise, helpful core that quietly improves whatever it touches', moon: 'you steady yourself through order, usefulness and small reliable routines', rise: 'neat, modest and observant — you read the details first', path: 'work of skill, service and craft, where getting it right is the reward' },
+  Libra:       { sun: 'a fair-minded, relational core drawn to beauty, balance and the other', moon: 'you need harmony and partnership; discord throws off your whole weather', rise: 'gracious, poised and charming — you meet people halfway by instinct', path: 'a path of partnership, fairness and aesthetics, where balance is the craft' },
+  Scorpio:     { sun: 'an intense, all-or-nothing core that regenerates through deep truth', moon: 'you feel in extremes and in private; trust is earned, never simply given', rise: 'magnetic and guarded — people sense your depth before they see it', path: 'work involving depth, power or transformation, where nothing stays on the surface' },
+  Sagittarius: { sun: 'an honest, freedom-loving core — built to explore, learn and tell the truth', moon: 'you need room to roam and a horizon; optimism is your reset button', rise: 'open, restless and frank — you arrive ready for the next adventure', path: 'a path of travel, teaching or meaning, where the big picture is the craft' },
+  Capricorn:   { sun: 'a disciplined, ambitious core that builds slowly and permanently', moon: 'you steady yourself through competence, structure and earned respect', rise: 'composed and capable — people read you as steadier (and older) than you feel', path: 'a path of authority and mastery, where the long game is the whole game' },
+  Aquarius:    { sun: 'an inventive, independent core loyal to ideas and the greater good', moon: 'you need space and a tribe; you feel safest a step back from the crowd', rise: 'cool, original and a little offbeat — you arrive on your own frequency', path: 'work that innovates or serves a community, where originality is the craft' },
+  Pisces:      { sun: 'a dreamy, compassionate core that softens the line between self and other', moon: 'you feel everything and absorb the room; solitude is how you refill', rise: 'gentle, fluid and otherworldly — people are never quite sure where you end', path: 'creative or caring work, where imagination and empathy are the craft' },
+};
+/* Fire & air harmonise; earth & water harmonise. */
+const elementHarmony = (a, b) => ((a === 'fire' || a === 'air') === (b === 'fire' || b === 'air'));
+
 const NATAL_TEXT = {
   Sun:     { sign: 'Sagittarius', text: 'Your core runs on honesty, freedom and the long view — built to explore, learn, and tell the truth with humour.' },
   Moon:    { sign: 'Gemini',      text: 'You process feelings out loud — talking, reading, joking. Variety is genuine self-care; boredom is the only real enemy.' },
@@ -197,9 +320,9 @@ const CLOSING = {
   ],
   mixed: [
     'A both/and kind of day — take the openings, sidestep the snags, and keep your humour close.',
-    'Today asks for your Sagittarius optimism and your Capricorn-rising patience in equal measure.',
+    'Hold optimism and patience in equal measure today; the sky is asking for both.',
     'Stay light on your feet: the sky is dealing both kinds of cards today.',
-    'Trust your Gemini Moon — talk it through, then decide.',
+    'Talk it through, then decide — today rewards a clear head over a fast one.',
   ],
 };
 
@@ -400,15 +523,18 @@ function dayData() {
   /* --- summary paragraph --- */
   const balance = aspects.reduce((v, a) => v + (a.def.quality === 'flow' ? 1 : a.def.quality === 'fusion' ? 0 : -1) * (a.fast ? 0.5 : 1), 0);
   const moonSign = signOf(pos.Moon);
+  const natalSun = signOf(natal.pos.Sun), natalMoon = signOf(natal.pos.Moon).name, natalAsc = SIGNS[natal.ascSign].name;
   let s1;
-  if (moonSign.name === 'Gemini') {
-    s1 = `The Moon is in Gemini today — your own Moon sign — so the day’s emotional weather speaks your native language: ${MOON_FLAVOR.Gemini}.`;
-  } else if (moonSign.name === 'Sagittarius') {
-    s1 = `The Moon rides through Sagittarius today, your Sun’s home turf — ${MOON_FLAVOR.Sagittarius}, and it suits you.`;
-  } else if (moonSign.name === 'Capricorn') {
-    s1 = `The Moon moves through Capricorn, your rising sign — ${MOON_FLAVOR.Capricorn}, which fits the face you show the world.`;
+  if (moonSign.name === natalMoon) {
+    s1 = `The Moon is in ${moonSign.name} today — your own Moon sign — so the day’s emotional weather speaks your native language: ${MOON_FLAVOR[moonSign.name]}.`;
+  } else if (moonSign.name === natalSun.name) {
+    s1 = `The Moon rides through ${moonSign.name} today, your Sun’s home turf — ${MOON_FLAVOR[moonSign.name]}, and it suits you.`;
+  } else if (moonSign.name === natalAsc) {
+    s1 = `The Moon moves through ${moonSign.name}, your rising sign — ${MOON_FLAVOR[moonSign.name]}, which fits the face you show the world.`;
   } else {
-    const rel = moonSign.el === 'fire' || moonSign.el === 'air' ? 'easy fuel for your fire-and-air chart' : 'a slower, deeper frequency than your fire-and-air chart usually runs on';
+    const rel = elementHarmony(moonSign.el, natalSun.el)
+      ? `easy fuel for your ${natalSun.el} Sun`
+      : `a different frequency than your ${natalSun.el} Sun usually runs on`;
     s1 = `The Moon drifts through ${moonSign.name} today — ${MOON_FLAVOR[moonSign.name]} — ${rel}.`;
   }
   const top = aspects.find((a) => !a.fast) || aspects[0];
@@ -491,6 +617,7 @@ function skyData() {
    Rendering
    ============================================================ */
 const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmtDate = (dt) => dt.toLocaleDateString(undefined, dt.getFullYear() === new Date().getFullYear()
   ? { day: 'numeric', month: 'short' }
   : { day: 'numeric', month: 'short', year: 'numeric' });
@@ -718,10 +845,20 @@ function renderSky() {
 }
 
 function renderChart() {
+  const sunSign = signOf(natal.pos.Sun).name;
+  const moonSign = signOf(natal.pos.Moon).name;
+  const ascSign = SIGNS[natal.ascSign].name;
+  const timeKnown = activeProfile.birth.timeKnown;
+
   const rows = PLANETS.map((p) => {
     const lon = natal.pos[p];
+    const sign = signOf(lon).name;
     const meta = NATAL_TEXT[p];
-    const match = meta && signOf(lon).name === meta.sign;
+    let text;
+    if (meta && sign === meta.sign) text = meta.text;
+    else if (p === 'Sun') text = `Sun in ${sign} — ${SIGN_TRAIT[sign].sun}.`;
+    else if (p === 'Moon') text = `Moon in ${sign} — ${SIGN_TRAIT[sign].moon}.`;
+    else text = `${p} in ${sign} — a ${signOf(lon).el} placement in this chart.`;
     return `
       <div class="placement-row">
         <span class="pl-glyph">${g(p)}</span>
@@ -729,27 +866,48 @@ function renderChart() {
         <span class="pl-pos">${fmtPos(lon)}</span>
         ${natal.retro[p] ? '<span class="pl-retro">℞</span>' : ''}
       </div>
-      <div class="pl-text">${match ? meta.text : `${p} in ${signOf(lon).name} — a ${signOf(lon).el} placement in your chart.`}</div>`;
+      <div class="pl-text">${text}</div>`;
   }).join('');
-  const angleRows = ['Asc', 'MC'].map((k) => {
+
+  // Ascendant & Midheaven depend on an exact birth time — omit them when unknown.
+  const angleRows = !timeKnown ? '' : ['Asc', 'MC'].map((k) => {
     const lon = k === 'Asc' ? natal.asc : natal.mc;
+    const sign = signOf(lon).name;
+    const meta = ANGLE_TEXT[k];
+    const text = meta && sign === meta.sign ? meta.text
+      : k === 'Asc' ? `You meet the world ${SIGN_TRAIT[sign].rise}.`
+      : `Your public path takes on ${SIGN_TRAIT[sign].path}.`;
     return `
       <div class="placement-row">
         <span class="pl-glyph" style="font-size:11px">${k.toUpperCase()}</span>
         <span class="pl-name">${k === 'Asc' ? 'Ascendant' : 'Midheaven'}</span>
         <span class="pl-pos">${fmtPos(lon)}</span>
       </div>
-      <div class="pl-text">${ANGLE_TEXT[k].text}</div>`;
+      <div class="pl-text">${text}</div>`;
   }).join('');
+
+  const bigThreeLines = [
+    `<p><b style="color:var(--gold)">${g('Sun')} ${sunSign} Sun</b> — ${SIGN_TRAIT[sunSign].sun}.</p>`,
+    `<p><b style="color:var(--gold)">${g('Moon')} ${moonSign} Moon</b> — ${SIGN_TRAIT[moonSign].moon}.</p>`,
+  ];
+  if (timeKnown) bigThreeLines.push(`<p><b style="color:var(--gold)">↑ ${ascSign} Rising</b> — ${SIGN_TRAIT[ascSign].rise}.</p>`);
+  const bigThree = bigThreeLines.join('');
+
+  const timeNote = timeKnown ? '' : `
+    <div class="card">
+      <p class="muted">No birth time on file for this profile, so the chart is cast for <b>noon</b>. The planet signs are reliable, but the <b>rising sign, houses and Midheaven are approximate</b> — add a birth time to sharpen them.</p>
+    </div>`;
+
   return `
     <div class="card">
-      <h2 class="card-title">Your natal sky</h2>
+      <h2 class="card-title">${esc(activeProfile.name)}’s natal sky</h2>
       <div class="wheelwrap">${wheelSVG()}</div>
-      <p class="section-note">${BIRTH_LABEL} · whole-sign houses · tropical zodiac</p>
+      <p class="section-note">${esc(fmtBirthLabel(activeProfile))} · whole-sign houses · tropical zodiac</p>
     </div>
+    ${timeNote}
     <div class="card">
       <h2 class="card-title">The big three</h2>
-      <p><b style="color:var(--gold)">${g('Sun')} Sagittarius Sun</b> — who you are becoming. <b style="color:var(--gold)">${g('Moon')} Gemini Moon</b> — what you need. <b style="color:var(--gold)">↑ Capricorn Rising</b> — how you arrive. An optimist’s engine, a storyteller’s heart, and a CEO’s poker face.</p>
+      ${bigThree}
     </div>
     <div class="card">
       <h2 class="card-title">Placements</h2>
@@ -816,17 +974,184 @@ function show(tab) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
 }
 
+/* ---------------- profiles: identity + switching ---------------- */
+function setActiveProfile(id) {
+  const s = loadStore();
+  if (!s.profiles.some((p) => p.id === id)) return;
+  s.activeId = id;
+  saveStore();
+  refreshActive();
+}
+function refreshActive() {
+  activeProfile = getActiveProfile();
+  natal = computeNatal(activeProfile);
+  _day = null; _sky = null; // recompute the day & sky for the new chart
+  renderIdentity();
+  show(currentTab);
+}
+function renderIdentity() {
+  const sun = signOf(natal.pos.Sun).name;
+  const moon = signOf(natal.pos.Moon).name;
+  const asc = SIGNS[natal.ascSign].name;
+  const timeKnown = activeProfile.birth.timeKnown;
+  $('#bigThree').innerHTML = `
+    <span class="chip">${g('Sun')} <b>${sun}</b></span>
+    <span class="chip">${g('Moon')} <b>${moon}</b></span>
+    ${timeKnown ? `<span class="chip">↑ <b>${asc}</b> rising</span>` : ''}`;
+  $('#profileName').textContent = activeProfile.name;
+  $('#profileAvatar').textContent = initial(activeProfile.name);
+  $('#aboutNatal').textContent = fmtBirthLabel(activeProfile);
+  $('#aboutValidated').hidden = activeProfile.id !== 'default';
+}
+
+/* ---------------- profiles: modal UI ---------------- */
+const initial = (name) => (String(name).trim()[0] || '?').toUpperCase();
+
+function openProfiles() { renderProfileList(); $('#profilesModal').hidden = false; }
+function closeProfiles() { $('#profilesModal').hidden = true; }
+function renderProfileList() {
+  const s = loadStore();
+  const multi = s.profiles.length > 1;
+  $('#profileList').innerHTML = s.profiles.map((p) => `
+    <div class="profile-row ${p.id === s.activeId ? 'active' : ''}" data-id="${p.id}" role="button" tabindex="0">
+      <span class="profile-avatar">${esc(initial(p.name))}</span>
+      <span class="profile-meta"><b>${esc(p.name)}</b><small>${esc(fmtBirthLabel(p))}</small></span>
+      ${p.id === s.activeId ? '<span class="profile-current">current</span>' : ''}
+      ${multi ? `<button class="profile-del" data-del="${p.id}" aria-label="Delete ${esc(p.name)}">✕</button>` : ''}
+    </div>`).join('');
+}
+
+let chosenPlace = null; // result picked from city search
+function openCreate() { resetCreateForm(); $('#createModal').hidden = false; setTimeout(() => $('#pfName').focus(), 50); }
+function closeCreate() { $('#createModal').hidden = true; }
+function resetCreateForm() {
+  chosenPlace = null;
+  $('#createForm').reset();
+  $('#pfResults').hidden = true; $('#pfResults').innerHTML = '';
+  $('#pfChosen').hidden = true; $('#pfChosen').textContent = '';
+  $('#pfManual').hidden = true;
+  $('#pfError').hidden = true; $('#pfError').textContent = '';
+  $('#pfTime').disabled = false;
+}
+function populateTimezones() {
+  const sel = $('#pfTz');
+  if (sel.options.length) return;
+  let zones;
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { zones = null; }
+  if (!zones) zones = ['UTC', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney', 'Australia/Melbourne', 'Pacific/Auckland'];
+  sel.innerHTML = zones.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('');
+}
+
+let _searchTimer = null;
+function onPlaceInput() {
+  chosenPlace = null;
+  $('#pfChosen').hidden = true;
+  const q = $('#pfPlace').value.trim();
+  clearTimeout(_searchTimer);
+  if (q.length < 2) { $('#pfResults').hidden = true; return; }
+  _searchTimer = setTimeout(async () => {
+    $('#pfResults').hidden = false;
+    $('#pfResults').innerHTML = '<div class="result-item muted">Searching…</div>';
+    try {
+      const results = await geocodeCity(q);
+      if (!results.length) { $('#pfResults').innerHTML = '<div class="result-item muted">No matches — try the manual option below.</div>'; return; }
+      $('#pfResults')._results = results;
+      $('#pfResults').innerHTML = results.map((r, i) => `<div class="result-item" data-i="${i}">${esc(r.label)}</div>`).join('');
+    } catch (e) {
+      $('#pfResults').innerHTML = '<div class="result-item muted">Search unavailable (offline?) — use the manual option below.</div>';
+    }
+  }, 350);
+}
+function pickPlace(r) {
+  chosenPlace = r;
+  $('#pfPlace').value = r.label;
+  $('#pfResults').hidden = true;
+  $('#pfChosen').hidden = false;
+  $('#pfChosen').textContent = `✓ ${r.label}  ·  ${r.lat.toFixed(2)}, ${r.lon.toFixed(2)}  ·  ${r.tz}`;
+}
+function readPlaceFromForm() {
+  if (!$('#pfManual').hidden) { // manual panel open -> use typed coordinates
+    const lat = parseFloat($('#pfLat').value), lon = parseFloat($('#pfLon').value), tz = $('#pfTz').value;
+    if (!isFinite(lat) || !isFinite(lon) || !tz) return null;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    return { label: $('#pfPlace').value.trim() || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, lat, lon, tz };
+  }
+  return chosenPlace;
+}
+function saveProfile(e) {
+  e.preventDefault();
+  const err = (m) => { $('#pfError').textContent = m; $('#pfError').hidden = false; };
+  const name = $('#pfName').value.trim();
+  const dateVal = $('#pfDate').value;       // YYYY-MM-DD
+  const noTime = $('#pfNoTime').checked;
+  const timeVal = $('#pfTime').value;        // HH:MM
+  if (!name) return err('Please enter a name.');
+  if (!dateVal) return err('Please enter a birth date.');
+  if (!noTime && !timeVal) return err('Enter a birth time, or tick “I don’t know my birth time”.');
+  const place = readPlaceFromForm();
+  if (!place) return err('Choose a birth place from the search, or fill in the manual coordinates.');
+
+  const [y, mo, d] = dateVal.split('-').map(Number);
+  let h = 12, mi = 0;
+  if (!noTime) { const t = timeVal.split(':').map(Number); h = t[0]; mi = t[1]; }
+  addProfile({ id: newId(), name, birth: { y, mo: mo - 1, d, h, mi, timeKnown: !noTime }, place });
+  closeCreate();
+  closeProfiles();
+  refreshActive();
+}
+
+function wireProfileUI() {
+  $('#profileBtn').addEventListener('click', openProfiles);
+  $('#profilesClose').addEventListener('click', closeProfiles);
+  $('#profilesModal').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeProfiles(); });
+  $('#newProfileBtn').addEventListener('click', () => { closeProfiles(); openCreate(); });
+  $('#profileList').addEventListener('click', (e) => {
+    const del = e.target.closest('.profile-del');
+    if (del) {
+      e.stopPropagation();
+      const id = del.dataset.del;
+      const p = getProfiles().find((x) => x.id === id);
+      if (p && confirm(`Delete profile “${p.name}”? This can’t be undone.`)) {
+        const wasActive = loadStore().activeId === id;
+        deleteProfile(id);
+        renderProfileList();
+        if (wasActive) refreshActive();
+      }
+      return;
+    }
+    const row = e.target.closest('.profile-row');
+    if (row) { setActiveProfile(row.dataset.id); closeProfiles(); }
+  });
+  $('#createForm').addEventListener('submit', saveProfile);
+  $('#pfCancel').addEventListener('click', () => { closeCreate(); openProfiles(); });
+  $('#createModal').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeCreate(); });
+  $('#pfPlace').addEventListener('input', onPlaceInput);
+  $('#pfResults').addEventListener('click', (e) => {
+    const item = e.target.closest('.result-item');
+    if (!item || item.dataset.i === undefined) return;
+    const r = ($('#pfResults')._results || [])[Number(item.dataset.i)];
+    if (r) pickPlace(r);
+  });
+  $('#pfManualToggle').addEventListener('click', () => {
+    const m = $('#pfManual');
+    m.hidden = !m.hidden;
+    if (!m.hidden) { populateTimezones(); $('#pfResults').hidden = true; }
+  });
+  $('#pfNoTime').addEventListener('change', (e) => {
+    $('#pfTime').disabled = e.target.checked;
+    if (e.target.checked) $('#pfTime').value = '';
+  });
+}
+
 function init() {
   const now = new Date();
   $('#headerDate').textContent = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-  $('#bigThree').innerHTML = `
-    <span class="chip">${g('Sun')} <b>Sagittarius</b></span>
-    <span class="chip">${g('Moon')} <b>Gemini</b></span>
-    <span class="chip">↑ <b>Capricorn</b> rising</span>`;
   document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
   $('#aboutBtn').addEventListener('click', () => { $('#aboutModal').hidden = false; });
   $('#aboutClose').addEventListener('click', () => { $('#aboutModal').hidden = true; });
   $('#aboutModal').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.hidden = true; });
+  wireProfileUI();
+  renderIdentity();
 
   // starfield
   const cv = $('#starfield');

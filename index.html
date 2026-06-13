@@ -22,7 +22,13 @@
       <div class="date-line" id="headerDate"></div>
       <h1 class="app-title" id="headerTitle">Stellaria</h1>
     </div>
-    <button class="info-btn" id="aboutBtn" aria-label="About & sources">ⓘ</button>
+    <div class="header-actions">
+      <button class="profile-btn" id="profileBtn" aria-label="Switch profile">
+        <span class="profile-avatar" id="profileAvatar"></span>
+        <span id="profileName">Profile</span>
+      </button>
+      <button class="info-btn" id="aboutBtn" aria-label="About & sources">ⓘ</button>
+    </div>
   </div>
   <div class="bigthree" id="bigThree"></div>
 </header>
@@ -41,9 +47,54 @@
     <h2>About Stellaria</h2>
     <p>Every planetary position in this app is <strong>computed live</strong> for your device's date and location frame using <em>astronomy-engine</em> (MIT), whose models derive from VSOP87 and NOVAS — the same lineage of ephemerides published by NASA JPL and the U.S. Naval Observatory. Nothing here is a canned daily blurb: the moon phase, retrogrades, ingresses and aspects are real astronomy.</p>
     <p>Interpretations follow the classical Western tropical tradition — Ptolemaic aspects (conjunction, sextile, square, trine, opposition), planetary dignities, and whole-sign houses, one of the oldest house systems in continuous use — voiced through modern psychological astrology.</p>
-    <p>Natal data: <strong>3 Dec 1990, 9:00 AM · Melbourne, Australia</strong> (validated to the arc-minute against your reference chart).</p>
+    <p>Natal data: <strong id="aboutNatal"></strong></p>
+    <p class="muted" id="aboutValidated" hidden>This chart was validated to the arc-minute against the owner’s reference chart.</p>
     <p class="muted">Astrology is offered here for reflection, insight and delight — not as a substitute for medical, financial or legal advice.</p>
     <button class="btn" id="aboutClose">Close</button>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="profilesModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="Profiles">
+    <h2>Profiles</h2>
+    <p class="muted">Tap a name to switch. Each profile has its own chart and daily reading.</p>
+    <div id="profileList"></div>
+    <button class="btn" id="newProfileBtn">＋ New profile</button>
+    <button class="btn btn-ghost" id="profilesClose">Close</button>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="createModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-label="New profile">
+    <h2>New profile</h2>
+    <form id="createForm" autocomplete="off" novalidate>
+      <label class="field"><span>Name</span>
+        <input type="text" id="pfName" maxlength="40" placeholder="e.g. Sam">
+      </label>
+      <label class="field"><span>Birth date</span>
+        <input type="date" id="pfDate">
+      </label>
+      <label class="field"><span>Birth time</span>
+        <input type="time" id="pfTime">
+      </label>
+      <label class="check"><input type="checkbox" id="pfNoTime"> I don’t know my birth time</label>
+      <div class="field"><span>Birth place</span>
+        <input type="text" id="pfPlace" placeholder="Search a city…" autocomplete="off">
+        <div class="search-results" id="pfResults" hidden></div>
+        <div class="place-chosen" id="pfChosen" hidden></div>
+      </div>
+      <button type="button" class="linklike" id="pfManualToggle">Can’t find it? Enter coordinates manually</button>
+      <div class="manual" id="pfManual" hidden>
+        <label class="field"><span>Latitude</span><input type="number" id="pfLat" step="any" placeholder="-37.81"></label>
+        <label class="field"><span>Longitude</span><input type="number" id="pfLon" step="any" placeholder="144.96"></label>
+        <label class="field"><span>Timezone</span><select id="pfTz"></select></label>
+      </div>
+      <p class="form-error" id="pfError" hidden></p>
+      <div class="form-actions">
+        <button type="submit" class="btn" id="pfSave">Save profile</button>
+        <button type="button" class="btn btn-ghost" id="pfCancel">Cancel</button>
+      </div>
+    </form>
   </div>
 </div>
 

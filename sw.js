@@ -1,4 +1,4 @@
-const CACHE = 'stellaria-v3';
+const CACHE = 'stellaria-v4';
 const ASSETS = [
   './',
   './index.html',
