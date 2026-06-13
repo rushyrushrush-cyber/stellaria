@@ -51,6 +51,18 @@
 <script src="app.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
+  // Auto-reload once when an updated service worker takes over, so a new
+  // deploy applies immediately instead of leaving stale cached assets on
+  // screen. Gated on an existing controller so a first-ever visit (where the
+  // SW claims the page for the first time) doesn't trigger a needless reload.
+  if (navigator.serviceWorker.controller) {
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloading) return;
+      reloading = true;
+      window.location.reload();
+    });
+  }
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));
 }
 </script>
